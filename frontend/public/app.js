@@ -9,6 +9,14 @@ const loginMsg = document.getElementById("loginMsg");
 const empName = document.getElementById("empName");
 const empDept = document.getElementById("empDept");
 const todayStatus = document.getElementById("todayStatus");
+const todayState = document.getElementById("todayState");
+const todayIn = document.getElementById("todayIn");
+const todayOut = document.getElementById("todayOut");
+const todayWorked = document.getElementById("todayWorked");
+const empAvatar = document.getElementById("empAvatar");
+const greetingEl = document.getElementById("greeting");
+const liveClock = document.getElementById("liveClock");
+const liveDate = document.getElementById("liveDate");
 const checkInBtn = document.getElementById("checkInBtn");
 const checkOutBtn = document.getElementById("checkOutBtn");
 const actionMsg = document.getElementById("actionMsg");
@@ -68,6 +76,22 @@ const adminModal = document.getElementById("adminModal");
 const closeAdminModalBtn = document.getElementById("closeAdminModalBtn");
 const adminPanelModal = document.getElementById("adminPanelModal");
 const closeAdminPanelBtn = document.getElementById("closeAdminPanelBtn");
+const pendingDevicesBadge = document.getElementById("pendingDevicesBadge");
+const pendingOnlyToggle = document.getElementById("pendingOnlyToggle");
+const deviceLogEmployeeInput = document.getElementById("deviceLogEmployee");
+const deviceLogTypeSelect = document.getElementById("deviceLogType");
+const loadDeviceLogBtn = document.getElementById("loadDeviceLogBtn");
+const deviceLogEl = document.getElementById("deviceLog");
+const deviceLogPrevBtn = document.getElementById("deviceLogPrevBtn");
+const deviceLogNextBtn = document.getElementById("deviceLogNextBtn");
+const deviceLogPageInfo = document.getElementById("deviceLogPageInfo");
+const employeeSearchInput = document.getElementById("employeeSearch");
+const employeeDepartmentFilter = document.getElementById("employeeDepartmentFilter");
+const departmentOptions = document.getElementById("departmentOptions");
+const overviewDate = document.getElementById("overviewDate");
+const refreshOverviewBtn = document.getElementById("refreshOverviewBtn");
+const ovPendingList = document.getElementById("ovPendingList");
+const ovRecentEvents = document.getElementById("ovRecentEvents");
 const adminViewButtons = document.querySelectorAll("[data-admin-view-btn]");
 const adminViewPanes = document.querySelectorAll("[data-admin-view]");
 
@@ -76,11 +100,13 @@ let employeeToken = localStorage.getItem("attendanceEmployeeToken") || null;
 localStorage.removeItem("adminUnlocked");
 let adminUnlocked = false;
 let adminToken = null;
-let activeAdminView = "tools";
+let activeAdminView = "overview";
 let summaryPage = 1;
 let summaryTotalPages = 1;
 let employeePage = 1;
 let employeeTotalPages = 1;
+let deviceLogPage = 1;
+let deviceLogTotalPages = 1;
 const deviceTokenKey = "attendanceDeviceToken";
 const getDeviceToken = () => {
   const existing = localStorage.getItem(deviceTokenKey);
@@ -90,8 +116,52 @@ const getDeviceToken = () => {
   return token;
 };
 const getDeviceLabel = () => {
-  const parts = [navigator.platform || "Unknown device", navigator.userAgent || "Browser"];
-  return parts.filter(Boolean).join(" / ").slice(0, 255);
+  const ua = navigator.userAgent || "";
+  const os = /Windows/i.test(ua) ? "Windows"
+    : /iPhone|iPad/i.test(ua) ? "iOS"
+    : /Android/i.test(ua) ? "Android"
+    : /Mac OS X/i.test(ua) ? "macOS"
+    : /Linux/i.test(ua) ? "Linux"
+    : navigator.platform || "Unknown device";
+  const browsers = [
+    ["Edge", /Edg\/(\d+)/],
+    ["Opera", /OPR\/(\d+)/],
+    ["Firefox", /Firefox\/(\d+)/],
+    ["Chrome", /Chrome\/(\d+)/],
+    ["Safari", /Version\/(\d+).*Safari/],
+  ];
+  const match = browsers.map(([name, pattern]) => [name, pattern.exec(ua)]).find(([, found]) => found);
+  const browser = match ? `${match[0]} ${match[1][1]}` : "Browser";
+  return `${os} · ${browser}`.slice(0, 255);
+};
+// Hardware details that every browser on the same laptop reports alike, so the server can tell
+// that Chrome is the same laptop HR approved in Edge. Each browser's device token stays separate.
+const getDeviceFingerprint = () => {
+  let gpu = "";
+  let gpuVendor = "";
+  try {
+    const gl = document.createElement("canvas").getContext("webgl");
+    const info = gl?.getExtension("WEBGL_debug_renderer_info");
+    if (gl && info) {
+      gpu = gl.getParameter(info.UNMASKED_RENDERER_WEBGL) || "";
+      gpuVendor = gl.getParameter(info.UNMASKED_VENDOR_WEBGL) || "";
+    } else if (gl) {
+      gpu = gl.getParameter(gl.RENDERER) || "";
+      gpuVendor = gl.getParameter(gl.VENDOR) || "";
+    }
+  } catch {
+    // WebGL disabled: the server then falls back to the per-browser device token only.
+  }
+  return {
+    gpu,
+    gpuVendor,
+    cores: navigator.hardwareConcurrency || 0,
+    platform: navigator.platform || "",
+    // Zone names differ between browsers (Asia/Calcutta vs Asia/Kolkata); a fixed-date offset does not.
+    tzOffset: new Date(2024, 0, 1).getTimezoneOffset(),
+    colorDepth: window.screen?.colorDepth || 0,
+    touchPoints: navigator.maxTouchPoints || 0,
+  };
 };
 const getISTMonthValue = () =>
   new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }).slice(0, 7);
@@ -104,9 +174,15 @@ if (summaryMonth) {
   summaryMonth.value = getISTMonthValue();
 }
 
+let adminMsgTimer = null;
 const setMessage = (el, text, ok = false) => {
   el.textContent = text;
   el.style.color = ok ? "#0f766e" : "#b91c1c";
+  // The admin bar sits above every admin view, so let success notes fade out on their own.
+  if (el === adminMsg) {
+    clearTimeout(adminMsgTimer);
+    if (ok && text) adminMsgTimer = setTimeout(() => { adminMsg.textContent = ""; }, 6000);
+  }
 };
 
 const escapeHtml = (value) =>
@@ -122,6 +198,7 @@ const callApi = async (path, method = "GET", body, extraHeaders = {}) => {
   if (!res.ok) {
     const error = new Error(data.message || `Request failed (${res.status})`);
     error.status = res.status;
+    error.code = data.code;
     throw error;
   }
   return data;
@@ -141,6 +218,78 @@ const getLocation = () =>
     );
   });
 
+let checkedInToday = false;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// Server times look like "24 Oct 2026, 09:31:05 am"; the dashboard only needs "09:31 am".
+const toShortTime = (istDateTime) => {
+  if (!istDateTime) return "--";
+  const time = String(istDateTime).split(", ").pop();
+  return time.replace(/:(\d{2})(\s*[ap]m)$/i, "$2");
+};
+const formatWorked = (timePeriod) => {
+  const [hours = 0, minutes = 0] = String(timePeriod || "").split(":").map(Number);
+  return `${hours}h ${String(minutes).padStart(2, "0")}m`;
+};
+const formatLongDate = (isoDate) => {
+  const [year, month, day] = String(isoDate || "").split("-").map(Number);
+  if (!year) return "Today";
+  return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString("en-IN", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    timeZone: "UTC",
+  });
+};
+const getISTHour = () =>
+  Number(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata", hour: "numeric", hour12: false })) % 24;
+const showEmployee = (employee) => {
+  const hour = getISTHour();
+  const greetingWord = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+  const firstName = String(employee.name || "").split(" ")[0];
+  greetingEl.textContent = `${greetingWord}${firstName ? `, ${firstName}` : ""}`;
+  empName.textContent = employee.name || employee.id;
+  empDept.textContent = `${employee.id} · ${employee.department} · ${employee.workMode === "WFH" ? "Home" : "Office"}`;
+  empAvatar.textContent = String(employee.name || employee.id || "?")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0].toUpperCase())
+    .join("");
+};
+// Attendance is stamped with the server's time, so the header clock follows the server too
+// instead of a laptop clock that may be minutes off.
+let serverClockOffsetMs = 0;
+const syncServerClock = async () => {
+  try {
+    const sentAt = Date.now();
+    const data = await callApi("/health");
+    const receivedAt = Date.now();
+    if (Number.isFinite(data.serverTime)) {
+      serverClockOffsetMs = data.serverTime - Math.round((sentAt + receivedAt) / 2);
+    }
+  } catch {
+    // Offline or backend restarting: keep the last offset and try again on the next sync.
+  }
+};
+const updateClock = () => {
+  const now = new Date(Date.now() + serverClockOffsetMs);
+  liveClock.textContent = now.toLocaleTimeString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  liveDate.textContent = now.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short" });
+};
+// Tick on each second boundary so the seconds change in step with real time.
+const startClock = () => {
+  updateClock();
+  setTimeout(() => {
+    updateClock();
+    setInterval(updateClock, 1000);
+  }, 1000 - ((Date.now() + serverClockOffsetMs) % 1000));
+};
+
 const renderToday = async () => {
   const today = await callApi(
     `/attendance/today?employeeId=${currentEmployee.id}`,
@@ -148,12 +297,25 @@ const renderToday = async () => {
     undefined,
     { "x-employee-token": employeeToken || "" }
   );
-  if (!today.record) {
-    todayStatus.textContent = `No attendance found for ${today.today}.`;
+  const record = today.record;
+  const checkedIn = Boolean(record?.checkInAt);
+  const checkedOut = Boolean(record?.checkOutAt);
+  todayIn.textContent = toShortTime(record?.checkInAt);
+  todayOut.textContent = toShortTime(record?.checkOutAt);
+  todayWorked.textContent = checkedOut ? formatWorked(record.timePeriod) : checkedIn ? "Ongoing" : "--";
+  todayState.textContent = checkedOut ? "Checked out" : checkedIn ? "Checked in" : "Not checked in";
+  todayState.classList.toggle("is-in", checkedIn && !checkedOut);
+  todayState.classList.toggle("is-out", checkedOut);
+  // Check-out stays available: it can be updated later, and overnight shifts close yesterday's record.
+  checkedInToday = checkedIn;
+  checkInBtn.disabled = checkedIn;
+
+  if (!record) {
+    todayStatus.textContent = `${formatLongDate(today.today)} · No attendance marked yet.`;
     return;
   }
-
-  todayStatus.textContent = `Date: ${today.record.date} | Mode: ${today.record.workMode || getEmployeeModeText()} | In: ${today.record.checkInAt || "-"} | Out: ${today.record.checkOutAt || "-"} | Time Period: ${formatTimePeriod(today.record)}`;
+  const lateText = record.lateMark ? ` · Late by ${record.lateByMinutes} min` : "";
+  todayStatus.textContent = `${formatLongDate(record.date)} · ${record.workMode === "WFH" ? "Working from home" : "Working from office"}${lateText}`;
 };
 
 const renderHistory = async () => {
@@ -169,10 +331,22 @@ const renderHistory = async () => {
   }
 
   historyEl.innerHTML = data.records
-    .map(
-      (r) =>
-        `<div class="record"><strong>${escapeHtml(r.date)}</strong> <span class="pin-badge">${escapeHtml(r.workMode || "WFO")}</span><br/>In: ${escapeHtml(r.checkInAt || "-")}<br/>Out: ${escapeHtml(r.checkOutAt || "-")}<br/>Time Period: ${escapeHtml(formatTimePeriod(r))}</div>`
-    )
+    .map((r) => {
+      const [, month, day] = String(r.date || "").split("-");
+      const monthName = MONTHS[Number(month) - 1] || "";
+      return `
+        <div class="record">
+          <div class="record-date"><strong>${escapeHtml(day || "--")}</strong><span>${escapeHtml(monthName)}</span></div>
+          <div class="record-times">
+            <span><b>In</b>${escapeHtml(toShortTime(r.checkInAt))}</span>
+            <span><b>Out</b>${escapeHtml(toShortTime(r.checkOutAt))}</span>
+          </div>
+          <div class="record-side">
+            <strong>${escapeHtml(r.checkOutAt ? formatWorked(formatTimePeriod(r)) : "Open")}</strong>
+            <span class="pin-badge ${r.lateMark ? "warning-badge" : ""}">${escapeHtml(r.workMode || "WFO")}${r.lateMark ? " · Late" : ""}</span>
+          </div>
+        </div>`;
+    })
     .join("");
 };
 
@@ -192,6 +366,8 @@ const endEmployeeSession = (message = "") => {
     input.checked = input.value === "WFO";
   });
   actionMsg.textContent = "";
+  checkedInToday = false;
+  checkInBtn.disabled = false;
   if (message) setMessage(loginMsg, message);
   else loginMsg.textContent = "";
 };
@@ -233,12 +409,17 @@ const setAdminView = (view) => {
     pane.classList.toggle("hidden", pane.dataset.adminView !== view);
   });
 
-  if (view === "summary") {
+  if (view === "overview") {
+    renderOverview();
+  } else if (view === "summary") {
     summaryPage = 1;
     renderSummary();
   } else if (view === "list") {
     employeePage = 1;
     renderEmployees().catch((error) => setMessage(adminMsg, error.message));
+  } else if (view === "devices") {
+    deviceLogPage = 1;
+    renderDeviceLog();
   } else if (view === "tools") {
     loadOfficeSettings();
     loadReportSettings();
@@ -328,21 +509,210 @@ const getAdminFilters = (searchInput, departmentInput) => ({
   department: String(departmentInput?.value || "All").trim(),
 });
 
+const updatePendingDevicesBadge = (count) => {
+  if (!pendingDevicesBadge) return;
+  pendingDevicesBadge.textContent = String(count);
+  pendingDevicesBadge.classList.toggle("hidden", count <= 0);
+  pendingDevicesBadge.title = `${count} laptop${count === 1 ? "" : "s"} waiting for approval`;
+};
+
+const renderLaptopStatus = (emp) => {
+  if (emp.deviceStatus === "none") return `<span class="pin-badge">Not bound yet</span>`;
+  const badge = emp.deviceStatus === "pending"
+    ? `<span class="pin-badge pending-badge">Waiting for approval</span>`
+    : `<span class="pin-badge success-badge">Approved</span>`;
+  const boundAt = emp.device_bound_at
+    ? new Date(emp.device_bound_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" })
+    : "";
+  const extra = emp.linkedBrowsers ? ` · +${emp.linkedBrowsers} browser${emp.linkedBrowsers === 1 ? "" : "s"}` : "";
+  return `${badge}
+    <span class="employee-subtext">${escapeHtml(emp.deviceLabel || "Unknown laptop")}${extra}</span>
+    ${boundAt ? `<span class="employee-subtext">${emp.deviceStatus === "pending" ? "Requested" : "Since"} ${escapeHtml(boundAt)}</span>` : ""}`;
+};
+
+const DEVICE_EVENT_LABELS = {
+  login: ["Login", "success-badge"],
+  approval_requested: ["Approval requested", "pending-badge"],
+  browser_linked: ["Another browser linked", "success-badge"],
+  approved: ["Approved", "success-badge"],
+  rejected: ["Rejected", "warning-badge"],
+  blocked_other_laptop: ["Blocked: other laptop", "warning-badge"],
+  blocked_pending: ["Blocked: awaiting approval", "pending-badge"],
+  reset: ["Laptop reset", ""],
+  removed: ["Employee removed", "warning-badge"],
+};
+
+const renderDeviceLog = async () => {
+  if (!deviceLogEl || !adminUnlocked || !adminToken) return;
+  try {
+    const params = new URLSearchParams({ page: String(deviceLogPage), pageSize: "20" });
+    const employeeId = String(deviceLogEmployeeInput?.value || "").trim();
+    const eventType = String(deviceLogTypeSelect?.value || "");
+    if (employeeId) params.set("employeeId", employeeId);
+    if (eventType) params.set("eventType", eventType);
+    const data = await callApi(`/admin/device-events?${params.toString()}`, "GET", undefined, {
+      "x-admin-token": adminToken || "",
+    });
+    deviceLogTotalPages = Number(data.totalPages || 1);
+    const events = Array.isArray(data.events) ? data.events : [];
+    deviceLogEl.innerHTML = events.length
+      ? `
+        <div class="employee-table-wrap">
+          <table class="employee-table device-log-table">
+            <thead>
+              <tr>
+                <th>Time (IST)</th>
+                <th>Employee</th>
+                <th>Event</th>
+                <th>Laptop</th>
+                <th>IP</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${events
+                .map((event) => {
+                  const [label, badgeClass] = DEVICE_EVENT_LABELS[event.eventType] || [event.eventType, ""];
+                  return `
+                    <tr>
+                      <td>${escapeHtml(event.createdAt)}</td>
+                      <td><strong>${escapeHtml(event.employeeId)}</strong>${event.name ? `<span class="employee-subtext">${escapeHtml(event.name)}</span>` : ""}</td>
+                      <td><span class="pin-badge ${badgeClass}">${escapeHtml(label)}</span></td>
+                      <td>${escapeHtml(event.deviceLabel || "—")}</td>
+                      <td>${escapeHtml(event.ip || "—")}</td>
+                    </tr>
+                  `;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      `
+      : "<p class='muted'>No device activity found for these filters.</p>";
+    if (deviceLogPageInfo) deviceLogPageInfo.textContent = `Page ${data.page || deviceLogPage} of ${deviceLogTotalPages} (${Number(data.total || 0)} events)`;
+    if (deviceLogPrevBtn) deviceLogPrevBtn.disabled = deviceLogPage <= 1;
+    if (deviceLogNextBtn) deviceLogNextBtn.disabled = deviceLogPage >= deviceLogTotalPages;
+  } catch (error) {
+    deviceLogEl.innerHTML = `<p class='msg'>${escapeHtml(error.message)}</p>`;
+  }
+};
+
+const setStat = (id, value) => {
+  const el = document.getElementById(id);
+  if (el) el.textContent = String(value);
+};
+
+const renderOverview = async () => {
+  if (!ovPendingList || !adminUnlocked || !adminToken) return;
+  try {
+    const data = await callApi("/admin/overview", "GET", undefined, { "x-admin-token": adminToken || "" });
+    const stats = data.stats || {};
+    const notIn = Math.max(0, Number(stats.employees || 0) - Number(stats.present || 0));
+    if (overviewDate) overviewDate.textContent = `Today at a glance · ${formatLongDate(data.today)}`;
+    setStat("ovEmployees", stats.employees ?? 0);
+    setStat("ovPresent", stats.present ?? 0);
+    setStat("ovPresentSub", `${notIn} not checked in yet`);
+    setStat("ovCheckedOut", stats.checkedOut ?? 0);
+    setStat("ovLate", stats.late ?? 0);
+    setStat("ovWfh", stats.wfh ?? 0);
+    setStat("ovPending", stats.pendingDevices ?? 0);
+    updatePendingDevicesBadge(Number(stats.pendingDevices || 0));
+
+    const pending = Array.isArray(data.pending) ? data.pending : [];
+    ovPendingList.innerHTML = pending.length
+      ? pending
+          .map(
+            (item) => `
+              <div class="pending-item">
+                <div class="who">
+                  <strong>${escapeHtml(item.name)} · ${escapeHtml(item.id)}</strong>
+                  <span>${escapeHtml(item.department)} · ${escapeHtml(item.deviceLabel || "Unknown laptop")}</span>
+                  ${item.requestedAt ? `<span>Requested ${escapeHtml(item.requestedAt)}</span>` : ""}
+                </div>
+                <div class="actions">
+                  <button class="mini-approve approve-device-btn" data-employee-id="${escapeHtml(item.id)}" type="button">Approve</button>
+                  <button class="mini-danger reject-device-btn" data-employee-id="${escapeHtml(item.id)}" type="button">Reject</button>
+                </div>
+              </div>`
+          )
+          .join("")
+      : "<p class='empty-note'>No laptops are waiting for approval.</p>";
+
+    const events = Array.isArray(data.recentEvents) ? data.recentEvents : [];
+    ovRecentEvents.innerHTML = events.length
+      ? events
+          .map((event) => {
+            const [label, badgeClass] = DEVICE_EVENT_LABELS[event.eventType] || [event.eventType, ""];
+            return `
+              <div class="activity-item">
+                <div class="who">
+                  <strong>${escapeHtml(event.employeeId)}</strong>${escapeHtml(event.name)}
+                  <div><span class="pin-badge ${badgeClass}">${escapeHtml(label)}</span></div>
+                </div>
+                <span class="when">${escapeHtml(event.createdAt)}</span>
+              </div>`;
+          })
+          .join("")
+      : "<p class='empty-note'>No device activity yet.</p>";
+  } catch (error) {
+    setMessage(adminMsg, error.message);
+  }
+};
+
+// Department lists come from the employees on record, so imported departments are always selectable.
+const loadDepartments = async () => {
+  if (!adminUnlocked || !adminToken) return;
+  try {
+    const data = await callApi("/admin/departments", "GET", undefined, { "x-admin-token": adminToken || "" });
+    const departments = Array.isArray(data.departments) ? data.departments : [];
+    const options = departments.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("");
+    [summaryDepartmentFilter, employeeDepartmentFilter].forEach((select) => {
+      if (!select) return;
+      const selected = select.value;
+      select.innerHTML = `<option value="All">All departments</option>${options}`;
+      select.value = departments.includes(selected) ? selected : "All";
+    });
+    if (departmentOptions) departmentOptions.innerHTML = options;
+  } catch (error) {
+    setMessage(adminMsg, error.message);
+  }
+};
+
+const refreshAfterEmployeeChange = async () => {
+  const tasks = [renderOverview(), loadDepartments()];
+  if (activeAdminView === "list") tasks.push(renderEmployees());
+  if (activeAdminView === "summary") tasks.push(renderSummary());
+  await Promise.all(tasks);
+};
+
+let employeeSearchTimer = null;
+const applyEmployeeFilters = () => {
+  employeePage = 1;
+  renderEmployees().catch((error) => setMessage(adminMsg, error.message));
+};
+
 const renderEmployees = async () => {
   const pageSize = String(employeePageSize?.value || "10");
   const params = new URLSearchParams({
     page: String(employeePage),
     pageSize,
   });
+  if (pendingOnlyToggle?.checked) params.set("deviceStatus", "pending");
+  const search = String(employeeSearchInput?.value || "").trim();
+  const department = String(employeeDepartmentFilter?.value || "All");
+  if (search) params.set("search", search);
+  if (department !== "All") params.set("department", department);
   const data = await callApi(`/employees?${params.toString()}`, "GET", undefined, {
     "x-admin-token": adminToken || "",
   });
+  updatePendingDevicesBadge(Number(data.pendingDevices || 0));
   employeeTotalPages = Number(data.totalPages || 1);
   if (employeePage > employeeTotalPages) employeePage = employeeTotalPages;
   const pageItems = Array.isArray(data.employees) ? data.employees : [];
 
   if (!pageItems.length) {
-    employeeList.innerHTML = "<p class='muted'>No employees found.</p>";
+    employeeList.innerHTML = pendingOnlyToggle?.checked
+      ? "<p class='empty-note'>No laptops are waiting for approval.</p>"
+      : "<p class='empty-note'>No employees match these filters.</p>";
     if (employeePageInfo) employeePageInfo.textContent = `Page ${employeePage} of ${employeeTotalPages}`;
     if (employeePrevBtn) employeePrevBtn.disabled = employeePage <= 1;
     if (employeeNextBtn) employeeNextBtn.disabled = employeePage >= employeeTotalPages;
@@ -351,26 +721,18 @@ const renderEmployees = async () => {
 
   employeeList.innerHTML = `
     <div class="employee-table-wrap">
-      <table class="employee-table">
+      <table class="employee-table compact-table">
         <colgroup>
-          <col style="width: 140px" />
-          <col style="width: 240px" />
-          <col style="width: 190px" />
-          <col style="width: 320px" />
-          <col style="width: 200px" />
-          <col style="width: 200px" />
-          <col style="width: 180px" />
-          <col style="width: 280px" />
+          <col style="width: 30%" />
+          <col style="width: 30%" />
+          <col style="width: 12%" />
+          <col style="width: 28%" />
         </colgroup>
         <thead>
           <tr>
-            <th>Employee ID</th>
-            <th>Employee Name</th>
-            <th>Department</th>
-            <th>Laptop Status</th>
-            <th>Device Label</th>
-            <th>Bound At</th>
-            <th>WFH Access</th>
+            <th>Employee</th>
+            <th>Laptop</th>
+            <th>WFH</th>
             <th>Actions</th>
           </tr>
         </thead>
@@ -379,31 +741,27 @@ const renderEmployees = async () => {
             .map(
               (emp) => `
                 <tr data-employee-id="${escapeHtml(emp.id)}">
-                  <td><span class="employee-code standalone">${escapeHtml(emp.id)}</span></td>
                   <td class="employee-name-cell">
                     <strong>${escapeHtml(emp.name)}</strong>
-                    <span class="employee-subtext">${escapeHtml(emp.department)}</span>
+                    <span class="employee-subtext">${escapeHtml(emp.id)} · ${escapeHtml(emp.department)}</span>
                   </td>
-                  <td>${escapeHtml(emp.department)}</td>
+                  <td>${renderLaptopStatus(emp)}</td>
                   <td>
-                    <span class="pin-badge">${
-                      emp.deviceBound
-                        ? `Approved company laptop${emp.deviceLabel ? `: ${escapeHtml(emp.deviceLabel)}` : ""}`
-                        : "Laptop not bound yet"
-                    }</span>
-                  </td>
-                  <td>${escapeHtml(emp.deviceLabel || "—")}</td>
-                  <td>${emp.device_bound_at ? new Date(emp.device_bound_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" }) : "—"}</td>
-                  <td>
-                    <span class="pin-badge ${emp.wfhAllowed ? "success-badge" : "warning-badge"}">
-                      ${emp.wfhAllowed ? "WFH allowed" : "WFH blocked"}
+                    <span class="pin-badge ${emp.wfhAllowed ? "success-badge" : ""}">
+                      ${emp.wfhAllowed ? "Allowed" : "Office only"}
                     </span>
                   </td>
                   <td class="employee-actions-cell">
+                    ${emp.deviceStatus === "pending"
+                      ? `<button class="mini-approve approve-device-btn" data-employee-id="${escapeHtml(emp.id)}" type="button">Approve</button>
+                    <button class="mini-danger reject-device-btn" data-employee-id="${escapeHtml(emp.id)}" type="button">Reject</button>`
+                      : ""}
                     <button class="mini-secondary toggle-wfh-btn" data-employee-id="${escapeHtml(emp.id)}" data-wfh-allowed="${emp.wfhAllowed ? "false" : "true"}" type="button">
                       ${emp.wfhAllowed ? "Block WFH" : "Allow WFH"}
                     </button>
-                    <button class="mini-secondary reset-device-btn" data-employee-id="${escapeHtml(emp.id)}" type="button">Reset Laptop</button>
+                    ${emp.deviceStatus === "approved"
+                      ? `<button class="mini-secondary reset-device-btn" data-employee-id="${escapeHtml(emp.id)}" type="button">Reset laptop</button>`
+                      : ""}
                     <button class="mini-danger remove-employee-btn" data-employee-id="${escapeHtml(emp.id)}" type="button">Remove</button>
                   </td>
                 </tr>
@@ -467,17 +825,19 @@ const renderSummary = async () => {
       ? `${shift.start} - ${shift.end} (Grace ${Number(shift.graceMinutes || 0)} mins)`
       : "Shift rules not configured";
 
-    summaryStats.innerHTML = `
-      <strong>Month:</strong> ${escapeHtml(data.month)}
-      &nbsp; | &nbsp;<strong>Shift:</strong> ${escapeHtml(shiftText)}
-      &nbsp; | &nbsp;<strong>Employees:</strong> ${totalEmployees}
-      &nbsp; | &nbsp;<strong>Present days:</strong> ${totalPresentDays}
-      &nbsp; | &nbsp;<strong>WFO:</strong> ${totalWfoDays}
-      &nbsp; | &nbsp;<strong>WFH:</strong> ${totalWfhDays}
-      &nbsp; | &nbsp;<strong>Late days:</strong> ${lateDays}
-      &nbsp; | &nbsp;<strong>Overtime hrs:</strong> ${overtimeHours.toFixed(2)}
-      &nbsp; | &nbsp;<strong>Time Period:</strong> ${totalTimePeriod}
-    `;
+    const chip = (label, value, wide = false) =>
+      `<div class="chip-stat${wide ? " wide" : ""}"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`;
+    summaryStats.innerHTML = [
+      chip("Month", data.month),
+      chip("Shift", shiftText, true),
+      chip("Employees", totalEmployees),
+      chip("Present days", totalPresentDays),
+      chip("WFO", totalWfoDays),
+      chip("WFH", totalWfhDays),
+      chip("Late days", lateDays),
+      chip("Overtime hrs", overtimeHours.toFixed(2)),
+      chip("Total time", totalTimePeriod),
+    ].join("");
 
     if (!records.length) {
       summaryTable.innerHTML = "<p class='muted'>No monthly attendance found for the current filters.</p>";
@@ -621,14 +981,14 @@ loginBtn.addEventListener("click", async () => {
       workMode,
       deviceToken: getDeviceToken(),
       deviceLabel: getDeviceLabel(),
+      deviceFingerprint: getDeviceFingerprint(),
     });
     currentEmployee = employee;
     employeeToken = token;
     localStorage.setItem("attendanceEmployee", JSON.stringify(employee));
     localStorage.setItem("attendanceEmployeeToken", token);
 
-    empName.textContent = `${employee.name} (${employee.id})`;
-    empDept.textContent = `${employee.department} | ${employee.workMode || "WFO"}`;
+    showEmployee(employee);
 
     loginCard.classList.add("hidden");
     dashboardCard.classList.remove("hidden");
@@ -636,7 +996,8 @@ loginBtn.addEventListener("click", async () => {
 
     await refresh();
   } catch (error) {
-    setMessage(currentEmployee ? actionMsg : loginMsg, error.message);
+    // Waiting for HR is expected on a new laptop, so it is not shown as an error.
+    setMessage(currentEmployee ? actionMsg : loginMsg, error.message, error.code === "DEVICE_PENDING");
   }
 });
 
@@ -667,7 +1028,7 @@ const markAttendance = async (path) => {
     }
     setMessage(actionMsg, error.message);
   } finally {
-    checkInBtn.disabled = false;
+    checkInBtn.disabled = checkedInToday;
     checkOutBtn.disabled = false;
   }
 };
@@ -694,24 +1055,37 @@ addEmployeeBtn.addEventListener("click", async () => {
     newEmployeeId.value = "";
     newEmployeeName.value = "";
     newEmployeeDepartment.value = "";
-    await renderEmployees();
-    await renderSummary();
+    await refreshAfterEmployeeChange();
   } catch (error) {
     setMessage(adminMsg, error.message);
   }
 });
 
-employeeList.addEventListener("click", async (event) => {
+const handleEmployeeAction = async (event) => {
   const resetButton = event.target.closest(".reset-device-btn");
   const toggleWfhButton = event.target.closest(".toggle-wfh-btn");
   const button = event.target.closest(".remove-employee-btn");
-  if (!resetButton && !toggleWfhButton && !button) return;
+  const approveButton = event.target.closest(".approve-device-btn");
+  const rejectButton = event.target.closest(".reject-device-btn");
+  const clicked = resetButton || toggleWfhButton || button || approveButton || rejectButton;
+  if (!clicked) return;
 
-  const employeeId = (resetButton || toggleWfhButton || button).dataset.employeeId;
+  const employeeId = clicked.dataset.employeeId;
   if (!employeeId) return;
 
   try {
-    if (toggleWfhButton) {
+    if (approveButton || rejectButton) {
+      if (rejectButton && !window.confirm(`Reject the laptop request for ${employeeId}? Their real laptop can then request approval.`)) {
+        return;
+      }
+      const data = await callApi(
+        approveButton ? "/admin/approve-device" : "/admin/reject-device",
+        "POST",
+        { id: employeeId },
+        { "x-admin-token": adminToken || "" }
+      );
+      setMessage(adminMsg, data.message, true);
+    } else if (toggleWfhButton) {
       const data = await callApi(
         "/admin/update-wfh",
         "POST",
@@ -739,12 +1113,13 @@ employeeList.addEventListener("click", async (event) => {
       );
       setMessage(adminMsg, data.message, true);
     }
-    await renderEmployees();
-    await renderSummary();
+    await refreshAfterEmployeeChange();
   } catch (error) {
     setMessage(adminMsg, error.message);
   }
-});
+};
+employeeList.addEventListener("click", handleEmployeeAction);
+ovPendingList?.addEventListener("click", handleEmployeeAction);
 
 importEmployeesBtn.addEventListener("click", () => {
   if (!adminUnlocked || !adminToken) {
@@ -777,8 +1152,7 @@ importEmployeesInput.addEventListener("change", async () => {
       true
     );
     importEmployeesInput.value = "";
-    await renderEmployees();
-    await renderSummary();
+    await refreshAfterEmployeeChange();
   } catch (error) {
     importEmployeesInput.value = "";
     setMessage(adminMsg, error.message);
@@ -797,13 +1171,10 @@ unlockAdminBtn.addEventListener("click", async () => {
     unlockMsg.textContent = "";
     adminPanelModal.classList.remove("hidden");
     setMessage(adminMsg, data.message, true);
-    setAdminView("tools");
     summaryPage = 1;
     employeePage = 1;
-    await renderEmployees();
-    await renderSummary();
-    await loadOfficeSettings();
-    await loadReportSettings();
+    setAdminView("overview");
+    await loadDepartments();
   } catch (error) {
     setMessage(unlockMsg, error.message);
   }
@@ -820,6 +1191,39 @@ summaryPageSize?.addEventListener("change", async () => {
 employeePageSize?.addEventListener("change", async () => {
   employeePage = 1;
   await renderEmployees();
+});
+
+pendingOnlyToggle?.addEventListener("change", applyEmployeeFilters);
+employeeDepartmentFilter?.addEventListener("change", applyEmployeeFilters);
+employeeSearchInput?.addEventListener("input", () => {
+  clearTimeout(employeeSearchTimer);
+  employeeSearchTimer = setTimeout(applyEmployeeFilters, 300);
+});
+refreshOverviewBtn?.addEventListener("click", () => renderOverview());
+
+const applyDeviceLogFilters = () => {
+  deviceLogPage = 1;
+  renderDeviceLog();
+};
+loadDeviceLogBtn?.addEventListener("click", applyDeviceLogFilters);
+deviceLogTypeSelect?.addEventListener("change", applyDeviceLogFilters);
+deviceLogEmployeeInput?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    applyDeviceLogFilters();
+  }
+});
+deviceLogPrevBtn?.addEventListener("click", () => {
+  if (deviceLogPage > 1) {
+    deviceLogPage -= 1;
+    renderDeviceLog();
+  }
+});
+deviceLogNextBtn?.addEventListener("click", () => {
+  if (deviceLogPage < deviceLogTotalPages) {
+    deviceLogPage += 1;
+    renderDeviceLog();
+  }
 });
 
 summarySearchInput?.addEventListener("keydown", async (event) => {
@@ -1024,7 +1428,7 @@ adminTabBtn.addEventListener("click", () => {
   adminPanelModal.classList.remove("summary-mode", "tools-mode", "list-mode");
   adminModal.classList.remove("hidden");
   adminPasswordInput.focus();
-  setAdminView("tools");
+  setAdminView("overview");
 });
 
 closeAdminModalBtn.addEventListener("click", () => {
@@ -1061,8 +1465,7 @@ const bootstrap = async () => {
   try {
     currentEmployee = JSON.parse(cached);
     employeeToken = cachedToken;
-    empName.textContent = `${currentEmployee.name} (${currentEmployee.id})`;
-    empDept.textContent = `${currentEmployee.department} | ${currentEmployee.workMode || "WFO"}`;
+    showEmployee(currentEmployee);
     loginCard.classList.add("hidden");
     dashboardCard.classList.remove("hidden");
     await refresh();
@@ -1076,6 +1479,9 @@ const bootstrap = async () => {
   }
 };
 
+startClock();
+syncServerClock().then(updateClock);
+setInterval(syncServerClock, 5 * 60 * 1000);
 bootstrap();
 applyAdminVisibility();
 window.addEventListener("pageshow", applyAdminVisibility);

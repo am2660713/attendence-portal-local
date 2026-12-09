@@ -67,6 +67,53 @@ export const initDb = async () => {
     ADD COLUMN IF NOT EXISTS wfh_allowed BOOLEAN NOT NULL DEFAULT FALSE;
   `);
 
+  // 'pending' until HR approves the laptop, then 'approved'; NULL when no laptop is bound.
+  await query(`
+    ALTER TABLE employees
+    ADD COLUMN IF NOT EXISTS device_status TEXT;
+  `);
+
+  // Laptops bound before approval existed stay trusted.
+  await query(`
+    UPDATE employees
+    SET device_status = 'approved'
+    WHERE device_token IS NOT NULL AND device_status IS NULL;
+  `);
+
+  // Hash of hardware details every browser on the laptop reports the same way, so Chrome can be
+  // recognised as the same laptop as Edge even though each browser keeps its own device token.
+  await query(`
+    ALTER TABLE employees
+    ADD COLUMN IF NOT EXISTS device_fingerprint TEXT;
+  `);
+
+  // Extra browsers on the employee's laptop, linked automatically by device_fingerprint.
+  await query(`
+    CREATE TABLE IF NOT EXISTS employee_browsers (
+      id BIGSERIAL PRIMARY KEY,
+      employee_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+      device_token TEXT NOT NULL,
+      device_label TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE(employee_id, device_token)
+    );
+  `);
+
+  await query(`
+    CREATE TABLE IF NOT EXISTS device_events (
+      id BIGSERIAL PRIMARY KEY,
+      employee_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      device_label TEXT,
+      ip TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await query(`
+    CREATE INDEX IF NOT EXISTS device_events_created_at_idx ON device_events (created_at DESC);
+  `);
+
   await query(`
     CREATE TABLE IF NOT EXISTS attendance (
       id BIGSERIAL PRIMARY KEY,
